@@ -1,0 +1,26 @@
+name: Daily day
+
+on:
+  schedule:
+    - cron: "30 8 * * *"   # 08:30 UTC = 12:00 Tehran
+  workflow_dispatch:
+    inputs:
+      show:
+        description: "Only show API response"
+        type: boolean
+        default: true
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python bot.py ${{ inputs.show && '--show' || '' }}
+        env:
+          DOTY_API_KEY: ${{ secrets.DOTY_API_KEY }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
