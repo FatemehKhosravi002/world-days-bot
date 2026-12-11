@@ -8,7 +8,7 @@ from decouple import config
 from openai import OpenAI
 
 
-# ---------- APIs ----------
+# ---------- API configuration ----------
 
 DOTY_API_URL = "https://www.daysoftheyear.com/api/v2/today/"
 
@@ -18,7 +18,7 @@ ai = OpenAI(
 )
 
 
-# ---------- Get today's events ----------
+# ---------- Fetch today's events ----------
 
 def fetch_today():
     response = requests.get(
@@ -29,6 +29,8 @@ def fetch_today():
     response.raise_for_status()
     return response.json()
 
+
+# ---------- Pick the best event ----------
 
 def pick_event(payload):
     names = []
@@ -42,10 +44,12 @@ def pick_event(payload):
     if not names:
         raise ValueError("No event names found.")
 
+    # Prefer International or World Days
     for name in names:
         if name.startswith(("International", "World")) and "Day" in name:
             return name
 
+    # Otherwise, choose the first event containing "Day"
     for name in names:
         if "Day" in name:
             return name
@@ -57,7 +61,7 @@ def pick_event(payload):
 
 def generate_content(holiday_name):
     prompt = f"""
-Create a very short and friendly bilingual message for this special day:
+Create two short, cozy Telegram messages about this special day:
 
 {holiday_name}
 
@@ -65,19 +69,26 @@ Return ONLY valid JSON with these exact keys:
 
 {{
     "emoji": "one relevant emoji",
-    "name_en": "English name",
-    "name_fa": "Persian name",
-    "description_en": "One short, simple activity suggestion in English.",
+    "name_en": "English holiday name",
+    "name_fa": "Persian holiday name",
+    "description_en": "A short activity suggestion in English.",
     "description_fa": "The same suggestion in natural Persian."
 }}
 
 Rules:
-- Use exactly ONE emoji.
-- Keep the activity simple, cozy, and easy to do.
+- The activity MUST be directly connected to the holiday's title or theme.
+- Be specific and creative, never generic.
+- Make it feel cozy, warm, and personal.
+- Suggest something simple people can do in everyday life.
+- Prefer activities that take 5-15 minutes.
+- Avoid expensive activities or special equipment.
+- Avoid generic suggestions like "enjoy nature" or "have fun".
+- Give one concrete idea related to the holiday.
+- English and Persian must have exactly the same meaning.
+- Persian should sound natural and conversational.
+- Use exactly ONE relevant emoji.
 - Keep each description to one short sentence.
-- Make the Persian natural and conversational, not a literal translation.
-- Do not include introductions, facts, explanations, or Markdown.
-- Do not invent historical information.
+- No introductions, explanations, or Markdown.
 """
 
     response = ai.responses.create(
@@ -86,7 +97,14 @@ Rules:
         reasoning={"effort": "none"},
     )
 
-    data = json.loads(response.output_text)
+    content = response.output_text.strip()
+
+    # Handle possible JSON code fences
+    if content.startswith("```"):
+        content = content.split("\n", 1)[1]
+        content = content.rsplit("```", 1)[0].strip()
+
+    data = json.loads(content)
 
     required_keys = [
         "emoji",
@@ -96,31 +114,32 @@ Rules:
         "description_fa",
     ]
 
-    if not all(isinstance(data.get(key), str) and data[key].strip()
-               for key in required_keys):
-        raise ValueError("Invalid AI response.")
+    for key in required_keys:
+        if not isinstance(data.get(key), str) or not data[key].strip():
+            raise ValueError(f"Invalid or missing field: {key}")
 
     return data
 
 
-# ---------- Build Telegram message ----------
+# ---------- Build separate messages ----------
 
 def build_message(data):
     emoji = html.escape(data["emoji"])
-    name_en = html.escape(data["name_en"])
-    name_fa = html.escape(data["name_fa"])
-    description_en = html.escape(data["description_en"])
-    description_fa = html.escape(data["description_fa"])
 
-    return (
-        f"{emoji} <b>{name_en} | {name_fa}</b>\n\n"
-        f"{description_en}\n"
-        f"{description_fa}\n\n"
-        '<a href="https://www.daysoftheyear.com">Days Of The Year</a>'
+    english = (
+        f"{emoji} <b>{html.escape(data['name_en'])}</b>\n\n"
+        f"{html.escape(data['description_en'])}"
     )
 
+    persian = (
+        f"{emoji} <b>{html.escape(data['name_fa'])}</b>\n\n"
+        f"{html.escape(data['description_fa'])}"
+    )
 
-# ---------- Send to Telegram ----------
+    return english, persian
+
+
+# ---------- Send Telegram message ----------
 
 def send(message):
     token = config("TELEGRAM_TOKEN")
@@ -154,16 +173,28 @@ def main():
         return
 
     holiday = pick_event(payload)
+    print(f"Selected holiday: {holiday}")
+
     content = generate_content(holiday)
-    message = build_message(content)
+    english, persian = build_message(content)
 
     if "--preview" in sys.argv:
-        print(message)
+        print("\n--- ENGLISH ---\n")
+        print(english)
+
+        print("\n--- PERSIAN ---\n")
+        print(persian)
         return
 
-    send(message)
-    print("Message sent successfully!")
+    send(english)
+    send(persian)
+
+    print("Both messages sent successfully!")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        print(f"Error: {error}")
+        sys.exit(1)
