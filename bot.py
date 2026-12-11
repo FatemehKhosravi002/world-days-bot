@@ -44,12 +44,10 @@ def pick_event(payload):
     if not names:
         raise ValueError("No event names found.")
 
-    # Prefer International or World Days
     for name in names:
         if name.startswith(("International", "World")) and "Day" in name:
             return name
 
-    # Otherwise, choose the first event containing "Day"
     for name in names:
         if "Day" in name:
             return name
@@ -61,7 +59,8 @@ def pick_event(payload):
 
 def generate_content(holiday_name):
     prompt = f"""
-Create two short, cozy Telegram messages about this special day:
+Create a short, warm, cozy, and memorable bilingual message
+about this special day:
 
 {holiday_name}
 
@@ -71,24 +70,30 @@ Return ONLY valid JSON with these exact keys:
     "emoji": "one relevant emoji",
     "name_en": "English holiday name",
     "name_fa": "Persian holiday name",
-    "description_en": "A short activity suggestion in English.",
-    "description_fa": "The same suggestion in natural Persian."
+    "description_en": "A short beautiful sentence.",
+    "description_fa": "The same sentence in natural Persian."
 }}
 
+Choose the most suitable style:
+- A cozy, thoughtful sentence.
+- A charming, surprising, verified little fact.
+- An original poetic sentence that feels like a memorable quote.
+- A small, delightful everyday observation.
+
 Rules:
-- The activity MUST be directly connected to the holiday's title or theme.
-- Be specific and creative, never generic.
-- Make it feel cozy, warm, and personal.
-- Suggest something simple people can do in everyday life.
-- Prefer activities that take 5-15 minutes.
-- Avoid expensive activities or special equipment.
-- Avoid generic suggestions like "enjoy nature" or "have fun".
-- Give one concrete idea related to the holiday.
-- English and Persian must have exactly the same meaning.
-- Persian should sound natural and conversational.
+- The sentence must be directly connected to the special day.
+- Make it feel like a warm thought shared between friends.
+- Be charming, playful, gentle, and sometimes a little poetic.
+- Avoid formal, educational, corporate, or motivational language.
+- Do not sound like a textbook or an encyclopedia.
+- Do not use famous quotes or attribute sentences to famous people.
+- Original sentences are welcome, even if they sound like quotes.
+- Facts must be accurate. Never invent facts.
+- English and Persian must have the same meaning.
+- Persian must sound natural and conversational.
 - Use exactly ONE relevant emoji.
-- Keep each description to one short sentence.
-- No introductions, explanations, or Markdown.
+- Keep the description to one short sentence.
+- No introductions, labels, explanations, or Markdown.
 """
 
     response = ai.responses.create(
@@ -99,7 +104,7 @@ Rules:
 
     content = response.output_text.strip()
 
-    # Handle possible JSON code fences
+    # Remove possible Markdown code fences
     if content.startswith("```"):
         content = content.split("\n", 1)[1]
         content = content.rsplit("```", 1)[0].strip()
