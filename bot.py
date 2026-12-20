@@ -154,6 +154,48 @@ def collect_events():
     return results
 
 
+# ---------- Break ties by "fun factor" ----------
+
+def pick_most_fun(candidates):
+    """From events with equal score, choose the most playful one that
+    people love to celebrate (like Blue Day or Mountain Day)."""
+    if len(candidates) == 1:
+        return candidates[0]
+
+    candidates = candidates[:15]  # keep the prompt small
+    options = "\n".join(f"- {name}" for name in candidates)
+
+    prompt = f"""
+Here are special days that fall on the same date:
+
+{options}
+
+Choose the ONE that is the most playful, charming, and widely loved,
+the kind of day people actually enjoy celebrating (for example
+Blue Day or Mountain Day). Avoid serious, political, medical,
+or sad awareness days.
+
+Return ONLY the exact name from the list, nothing else.
+"""
+
+    try:
+        response = ai.responses.create(
+            model="gapgpt-deepseek-v4.1-flash",
+            input=prompt,
+            reasoning={"effort": "none"},
+        )
+        answer = response.output_text.strip().lstrip("- ").strip()
+
+        for name in candidates:
+            if name.lower() == answer.lower():
+                return name
+    except Exception as error:
+        print(f"Fun-pick failed, choosing randomly: {error}")
+
+    # Fallback: random choice if the AI fails or answers something unexpected
+    return random.choice(candidates)
+
+
 # ---------- Pick the best event ----------
 
 def pick_event(results, show_scores=False):
@@ -176,8 +218,6 @@ def pick_event(results, show_scores=False):
         score = len(group["sources"]) * 10  # more sites agree = more reliable
         if best_name.startswith(("International", "World")):
             score += 5
-        if len(best_name) <= 35:
-            score += 1  # short names make nicer messages
 
         scored.append((score, best_name, sorted(group["sources"])))
 
@@ -187,10 +227,10 @@ def pick_event(results, show_scores=False):
         for score, name, sources in scored[:10]:
             print(f"{score:>3}  {name}  {sources}")
 
-    # Random choice among ties, so the bot doesn't always pick the same type
+    # Among events with the same top score, let the AI pick the most fun one
     top_score = scored[0][0]
-    top = [item for item in scored if item[0] == top_score]
-    return random.choice(top)[1]
+    top = [item[1] for item in scored if item[0] == top_score]
+    return pick_most_fun(top)
 
 
 # ---------- Generate bilingual content ----------
