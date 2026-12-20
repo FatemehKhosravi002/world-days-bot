@@ -1,9 +1,12 @@
-
 import html
 import json
+import random
+import re
 import sys
+from collections import defaultdict
 
 import requests
+from bs4 import BeautifulSoup
 from decouple import config
 from openai import OpenAI
 
@@ -12,47 +15,182 @@ from openai import OpenAI
 
 DOTY_API_URL = "https://www.daysoftheyear.com/api/v2/today/"
 
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    ),
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
 ai = OpenAI(
     api_key=config("GAPGPT_API_KEY"),
     base_url="https://api.gapgpt.ir/v1",
 )
 
 
-# ---------- Fetch today's events ----------
+# ---------- Helpers ----------
 
-def fetch_today():
+# Page texts that look like events but are just site navigation
+NOISE_WORDS = (
+    "days of the year",
+    "calendar",
+    "today",
+    "tomorrow",
+    "yesterday",
+    "holidays",
+    "all days",
+    "submit",
+    "subscribe",
+    "newsletter",
+    "privacy",
+    "terms",
+    "contact",
+    "about",
+)
+
+
+def clean_name(text):
+    text = html.unescape(text or "")
+    text = re.sub(r"\s+", " ", text).strip(" -–|•\u200b")
+    return text
+
+
+def looks_like_event(text):
+    if not (4 <= len(text) <= 70):
+        return False
+    if not re.search(r"\bDay\b", text):
+        return False
+    lowered = text.lower()
+    return not any(word in lowered for word in NOISE_WORDS)
+
+
+def normalize_key(name):
+    """Turns 'National Chocolate Day' and 'International Chocolate Day'
+    into the same key, so the same event from different sites is grouped."""
+    key = name.lower()
+    key = re.sub(r"[^a-z0-9 ]", " ", key)
+    stop = {"national", "international", "world", "global", "day", "of", "the", "for", "and"}
+    words = [w for w in key.split() if w not in stop]
+    return " ".join(words) or key.strip()
+
+
+# ---------- Sources ----------
+# Every source returns a plain list of event names.
+# If one site fails, the others still work (see collect_events).
+
+def source_doty():
     response = requests.get(
         DOTY_API_URL,
         headers={"X-Api-Key": config("DOTY_API_KEY")},
         timeout=20,
     )
     response.raise_for_status()
-    return response.json()
+    payload = response.json()
+
+    names = []
+    for event in payload.get("data") or []:
+        name = event.get("name") or event.get("title")
+        if isinstance(name, str) and name.strip():
+            names.append(clean_name(name))
+    return names
+
+
+def scrape_page(url, selectors):
+    """Generic scraper: reads text from the given CSS selectors
+    and keeps only the ones that look like a '... Day' event."""
+    response = requests.get(url, headers=HEADERS, timeout=20)
+    response.raise_for_status()
+    soup = BeautifulSoup(response.text, "html.parser")
+
+    names = []
+    for selector in selectors:
+        for element in soup.select(selector):
+            text = clean_name(element.get_text(" "))
+            if looks_like_event(text):
+                names.append(text)
+    return names
+
+
+def source_nationaltoday():
+    return scrape_page("https://nationaltoday.com/today/", ["h2", "h3", "h4", "a"])
+
+
+def source_checkiday():
+    return scrape_page("https://www.checkiday.com/", ["h2", "h3", "a"])
+
+
+def source_nationaldaycalendar():
+    return scrape_page("https://nationaldaycalendar.com/", ["h2", "h3", "a"])
+
+
+SOURCES = {
+    "daysoftheyear": source_doty,
+    "nationaltoday": source_nationaltoday,
+    "checkiday": source_checkiday,
+    "nationaldaycalendar": source_nationaldaycalendar,
+}
+
+
+# ---------- Collect events from all sources ----------
+
+def collect_events():
+    """Returns {source_name: [event names]}. A failing source is skipped."""
+    results = {}
+
+    for source_name, fetch in SOURCES.items():
+        try:
+            names = fetch()
+            # remove duplicates inside one source, keep order
+            names = list(dict.fromkeys(names))
+            results[source_name] = names
+            print(f"[{source_name}] {len(names)} events")
+        except Exception as error:
+            print(f"[{source_name}] skipped: {error}")
+
+    if not any(results.values()):
+        raise ValueError("No event names found from any source.")
+
+    return results
 
 
 # ---------- Pick the best event ----------
 
-def pick_event(payload):
-    names = []
+def pick_event(results, show_scores=False):
+    groups = defaultdict(lambda: {"names": [], "sources": set()})
 
-    for event in payload.get("data") or []:
-        name = event.get("name") or event.get("title")
+    for source_name, names in results.items():
+        for name in names:
+            group = groups[normalize_key(name)]
+            group["names"].append(name)
+            group["sources"].add(source_name)
 
-        if isinstance(name, str) and name.strip():
-            names.append(html.unescape(name).strip())
+    scored = []
+    for group in groups.values():
+        # Prefer the most "global-sounding" name inside the group
+        best_name = sorted(
+            group["names"],
+            key=lambda n: (not n.startswith(("International", "World")), len(n)),
+        )[0]
 
-    if not names:
-        raise ValueError("No event names found.")
+        score = len(group["sources"]) * 10  # more sites agree = more reliable
+        if best_name.startswith(("International", "World")):
+            score += 5
+        if len(best_name) <= 35:
+            score += 1  # short names make nicer messages
 
-    for name in names:
-        if name.startswith(("International", "World")) and "Day" in name:
-            return name
+        scored.append((score, best_name, sorted(group["sources"])))
 
-    for name in names:
-        if "Day" in name:
-            return name
+    scored.sort(key=lambda item: item[0], reverse=True)
 
-    return names[0]
+    if show_scores:
+        for score, name, sources in scored[:10]:
+            print(f"{score:>3}  {name}  {sources}")
+
+    # Random choice among ties, so the bot doesn't always pick the same type
+    top_score = scored[0][0]
+    top = [item for item in scored if item[0] == top_score]
+    return random.choice(top)[1]
 
 
 # ---------- Generate bilingual content ----------
@@ -171,13 +309,13 @@ def send(message):
 # ---------- Main ----------
 
 def main():
-    payload = fetch_today()
+    results = collect_events()
 
     if "--show" in sys.argv:
-        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        print(json.dumps(results, indent=2, ensure_ascii=False))
         return
 
-    holiday = pick_event(payload)
+    holiday = pick_event(results, show_scores="--scores" in sys.argv)
     print(f"Selected holiday: {holiday}")
 
     content = generate_content(holiday)
